@@ -24,8 +24,8 @@ class TargetLLM(nn.Module):
         self.model = AutoModelForCausalLM.from_pretrained(
             cfg["name"], dtype=getattr(torch, cfg["dtype"]), cache_dir=cache_dir
         ).to(cfg["device"])
-        self.model.requires_grad_(False)
-        self.model.eval()
+        self.model.requires_grad_(False) # freeze param
+        self.model.eval() # put model into evaluation mode
 
         self.layer_ids = list(cfg["feature_layer_ids"])
         n_layers = self.model.config.num_hidden_layers
@@ -39,6 +39,11 @@ class TargetLLM(nn.Module):
     def lm_head(self) -> nn.Module:
         """Original LM head, reused by the draft model."""
         return self.model.lm_head
+
+    @property
+    def embed_tokens(self) -> nn.Module:
+        """Original embedding layer, reused by the draft model for the shifted token."""
+        return self.model.get_input_embeddings()
 
     @property
     def hidden_size(self) -> int:
