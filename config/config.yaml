@@ -1,0 +1,7 @@
+target_model:
+  name: lmsys/vicuna-13b-v1.5   # 40 decoder layers, hidden size 5120, vocab 32000
+  dtype: bfloat16
+  device: cuda
+  cache_dir: null
+  # 0-based decoder-layer indices for the (low, middle, high) features
+  feature_layer_ids: [2, 20, 37]

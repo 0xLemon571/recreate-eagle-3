@@ -1,0 +1,68 @@
+# load the target model with freezed weights and then pass the prefix within it to predict the next word and also run at the time of infrencing with tree masking
+
+import os
+from typing import NamedTuple, Optional
+
+import torch
+import torch.nn as nn
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+
+class TargetOutput(NamedTuple):
+    logits: torch.Tensor                  # (B, T, vocab)
+    hidden_states: list[torch.Tensor]     # [low, middle, high], each (B, T, hidden)
+    past_key_values: Optional[object]
+
+
+class TargetLLM(nn.Module):
+    """Frozen target LLM (Vicuna-13B). Exposes multi-layer features and its LM head."""
+
+    def __init__(self, cfg: dict):
+        super().__init__()
+        cache_dir = os.path.expanduser(cfg["cache_dir"]) if cfg.get("cache_dir") else None
+        self.tokenizer = AutoTokenizer.from_pretrained(cfg["name"], cache_dir=cache_dir)
+        self.model = AutoModelForCausalLM.from_pretrained(
+            cfg["name"], dtype=getattr(torch, cfg["dtype"]), cache_dir=cache_dir
+        ).to(cfg["device"])
+        self.model.requires_grad_(False)
+        self.model.eval()
+
+        self.layer_ids = list(cfg["feature_layer_ids"])
+        n_layers = self.model.config.num_hidden_layers
+        if not all(0 <= i < n_layers for i in self.layer_ids):
+            raise ValueError(f"feature_layer_ids must lie in [0, {n_layers}), got {self.layer_ids}")
+
+    def train(self, mode: bool = True):
+        return super().train(False)  # target stays in eval mode
+
+    @property
+    def lm_head(self) -> nn.Module:
+        """Original LM head, reused by the draft model."""
+        return self.model.lm_head
+
+    @property
+    def hidden_size(self) -> int:
+        return self.model.config.hidden_size
+
+    @torch.no_grad()
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        attention_mask: Optional[torch.Tensor] = None,
+        position_ids: Optional[torch.Tensor] = None,
+        past_key_values: Optional[object] = None,
+        use_cache: bool = False,
+    ) -> TargetOutput:
+        """Run the prefix. For tree verification pass the tree mask as a 4D
+        `attention_mask` (B, 1, T, past+T) and the tree depths as `position_ids`."""
+        out = self.model(
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            past_key_values=past_key_values,
+            use_cache=use_cache,
+            output_hidden_states=True,
+        )
+        # hidden_states[0] is the embedding output, so layer i's output is at i + 1
+        feats = [out.hidden_states[i + 1] for i in self.layer_ids]
+        return TargetOutput(out.logits, feats, out.past_key_values if use_cache else None)
