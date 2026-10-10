@@ -39,7 +39,7 @@ Eagle3/
 ### Inference
 
 1. Build a tree of draft tokens: each node expands to its top-k probability tokens, down to a fixed depth.
-2. Pass the tree to the target LLM with a tree attention mask.
+2. Pass the tree to the target LLM with a tree attention mask (4D mask, tree depths as position ids), using the target's KV (key-value) cache for the accepted prefix.
 3. Apply the acceptance algorithm.
 4. Accepted tokens are appended to the prefix; rejected tokens are discarded.
 
@@ -54,6 +54,7 @@ Eagle3/
 - Runs the prefix and predicts the next token.
 - Returns the hidden states from multiple decoder layers (low, middle, high), consumed by `feature_fusion.py`.
 - Provides the original LM head and the embedding layer, both reused by `draft_model.py`.
+- Inference: accepts a KV cache (`past_key_values`) and a 4D tree attention mask with tree-depth `position_ids`; the tree nodes are appended to the cache and the caller crops them off.
 
 ### feature_fusion.py
 - Concatenates the hidden states from multiple decoder layers of the target.
@@ -71,6 +72,7 @@ Eagle3/
   - Sequence input: the concatenation is done for every position, `[g_i or a_i ; emb(token i+1)]` (`g_i` at the first draft step, the draft's own `a_i` at later steps). The full sequence of these vectors goes through the FC layer and the decoder layer.
   - The decoder layer uses causal attention over this sequence to produce the next `a`.
 - The hidden state goes through the target model's original LM head to produce the token.
+- Inference: accepts a KV cache (`past_key_values`, one decoder layer) and a 4D tree attention mask with tree-depth `position_ids`. The caller owns the cache and crops it back to the accepted length to discard rejected tree nodes.
 
 ## src/training/
 

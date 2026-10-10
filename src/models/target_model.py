@@ -28,7 +28,7 @@ class TargetLLM(nn.Module):
         self.model.eval() # put model into evaluation mode
 
         self.layer_ids = list(cfg["feature_layer_ids"])
-        n_layers = self.model.config.num_hidden_layers
+        n_layers = self.model.config.num_hidden_layers # no of layers in model
         if not all(0 <= i < n_layers for i in self.layer_ids):
             raise ValueError(f"feature_layer_ids must lie in [0, {n_layers}), got {self.layer_ids}")
 
