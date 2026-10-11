@@ -35,7 +35,7 @@ class DraftModel(nn.Module):
         attention_mask: optional 4D mask (B, 1, T, past + T); None gives plain causal attention.
             For a draft tree pass the tree mask and the tree depths as position_ids.
         past_key_values: optional KV cache (e.g. DynamicCache), updated in place; the caller
-            owns it and crops it back to the accepted length to discard rejected tree nodes.
+            owns it and calls compact_cache (target_model.py) to keep only the accepted path.
         Returns (a, logits), a: (B, T, H) float32, logits: (B, T, vocab) float32."""
         embed, norm, lm_head = self._shared
         past = past_key_values.get_seq_length() if past_key_values is not None else 0

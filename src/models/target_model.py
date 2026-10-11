@@ -14,6 +14,20 @@ class TargetOutput(NamedTuple):
     past_key_values: Optional[object]
 
 
+@torch.no_grad()
+def compact_cache(cache, prefix_len: int, accepted: torch.Tensor) -> None:
+    """Keep the first `prefix_len` KV entries plus the accepted tree nodes, packed contiguously.
+
+    `accepted`: indices of the accepted nodes within the tree block appended after the prefix,
+    ordered root to leaf. Everything else in the block is dropped. Works in place on any
+    DynamicCache (target or draft); the same indices are applied to every batch row, so use B = 1.
+    """
+    for layer in cache.layers:
+        keep = torch.cat([torch.arange(prefix_len, device=layer.keys.device), prefix_len + accepted.to(layer.keys.device)])
+        layer.keys = layer.keys.index_select(-2, keep)
+        layer.values = layer.values.index_select(-2, keep)
+
+
 class TargetLLM(nn.Module):
     """Frozen target LLM (Vicuna-13B). Exposes multi-layer features and its LM head."""
 

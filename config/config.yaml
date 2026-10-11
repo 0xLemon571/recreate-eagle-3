@@ -5,3 +5,30 @@ target_model:
   cache_dir: null
   # 0-based decoder-layer indices for the (low, middle, high) features
   feature_layer_ids: [2, 20, 37]
+
+# Entries set to null have no default: src/training/train.py stops with an error until they are filled.
+data:
+  path: null                    # ShareGPT JSON file
+  max_length: null
+
+draft:
+  depth: 4                      # train-time-test steps in training = tree depth in inference
+
+train:
+  # AdamW settings below are from the EAGLE-3 paper (arXiv:2503.01840)
+  lr: 5.0e-5
+  betas: [0.9, 0.95]
+  grad_clip: 0.5
+  weight_decay: null            # not stated in the paper
+  batch_size: null
+  epochs: null
+  seed: null
+  checkpoint_dir: null
+  save_every: null              # optimizer steps between checkpoints
+
+inference:
+  top_k: 3                      # children expanded per tree node
+  temperature: null             # 0 = greedy
+  max_new_tokens: null
+  seed: null
+  checkpoint: null              # draft checkpoint saved by train.py
