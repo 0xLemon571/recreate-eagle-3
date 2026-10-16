@@ -5,26 +5,32 @@ target_model:
   cache_dir: null
   # 0-based decoder-layer indices for the (low, middle, high) features
   feature_layer_ids: [2, 20, 37]
+  quantization:                 # QLoRA-style 4-bit loading of the frozen target (no LoRA adapters); needs bitsandbytes + CUDA
+    enabled: true
+    quant_type: nf4
+    double_quant: true
+    compute_dtype: bfloat16
 
 # Entries set to null have no default: src/training/train.py stops with an error until they are filled.
 data:
-  path: null                    # ShareGPT JSON file
-  max_length: null
+  path: src/data/sharegpt_dataset/ShareGPT_V4.3_unfiltered_cleaned_split.json   # ShareGPT JSON file, relative to the project root
+  max_length: 512
 
 draft:
   depth: 4                      # train-time-test steps in training = tree depth in inference
 
 train:
-  # AdamW settings below are from the EAGLE-3 paper (arXiv:2503.01840)
+  optimizer: adamw8bit          # `adamw` = torch AdamW as in the paper; `adamw8bit` = bitsandbytes 8-bit states, fits a 16 GB GPU
+  # lr, betas and grad_clip below are from the EAGLE-3 paper (arXiv:2503.01840)
   lr: 5.0e-5
   betas: [0.9, 0.95]
   grad_clip: 0.5
-  weight_decay: null            # not stated in the paper
-  batch_size: null
-  epochs: null
-  seed: null
-  checkpoint_dir: null
-  save_every: null              # optimizer steps between checkpoints
+  weight_decay: 0.0           # not stated in the paper
+  batch_size: 2
+  epochs: 5
+  seed: 0
+  checkpoint_dir: checkpoints
+  save_every: 5000          # optimizer steps between checkpoints
 
 inference:
   top_k: 3                      # children expanded per tree node

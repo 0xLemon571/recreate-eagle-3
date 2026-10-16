@@ -33,6 +33,17 @@ def ttt_loss(target, fusion, draft, batch, num_steps: int) -> torch.Tensor:
     return torch.stack(losses).mean()
 
 
+def make_optimizer(name: str, params, lr: float, betas, weight_decay: float):
+    """`adamw`: torch AdamW (the EAGLE-3 paper). `adamw8bit`: bitsandbytes AdamW with 8-bit states,
+    about 4x less optimizer memory (needed on a 16 GB GPU); an approximation of AdamW."""
+    if name == "adamw":
+        return torch.optim.AdamW(params, lr=lr, betas=tuple(betas), weight_decay=weight_decay)
+    if name == "adamw8bit":
+        import bitsandbytes as bnb
+        return bnb.optim.AdamW8bit(params, lr=lr, betas=tuple(betas), weight_decay=weight_decay)
+    raise ValueError(f"train.optimizer must be 'adamw' or 'adamw8bit', got {name!r}")
+
+
 def _require(section: dict, name: str, keys: list[str]) -> None:
     missing = [k for k in keys if section.get(k) is None]
     if missing:
@@ -42,7 +53,7 @@ def _require(section: dict, name: str, keys: list[str]) -> None:
 def train(cfg: dict) -> None:
     d, t = cfg["data"], cfg["train"]
     _require(d, "data", ["path", "max_length"])
-    _require(t, "train", ["lr", "betas", "grad_clip", "weight_decay",
+    _require(t, "train", ["optimizer", "lr", "betas", "grad_clip", "weight_decay",
                           "batch_size", "epochs", "seed", "checkpoint_dir", "save_every"])
     random.seed(t["seed"])
     torch.manual_seed(t["seed"])
@@ -57,7 +68,7 @@ def train(cfg: dict) -> None:
     print(f"{len(data)} conversations, {data.skipped} skipped (not alternating human/gpt)")
     loader = DataLoader(data, batch_size=t["batch_size"], shuffle=True,
                         collate_fn=make_collate(target.tokenizer.pad_token_id))
-    opt = torch.optim.AdamW(params, lr=t["lr"], betas=tuple(t["betas"]), weight_decay=t["weight_decay"])
+    opt = make_optimizer(t["optimizer"], params, t["lr"], t["betas"], t["weight_decay"])
 
     os.makedirs(t["checkpoint_dir"], exist_ok=True)
     fusion.train(), draft.train()

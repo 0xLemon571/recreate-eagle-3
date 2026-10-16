@@ -30,11 +30,21 @@ def valid_conversation(turns: list[dict]) -> bool:
     return len(roles) >= 2 and len(roles) % 2 == 0 and roles == ["human", "gpt"] * (len(roles) // 2)
 
 
+def trim_conversation(turns: list[dict]) -> list[dict]:
+    """Many ShareGPT entries are chunks of longer chats that start at a gpt reply (or end on a
+    human turn). Drop one leading gpt turn and one trailing human turn so the chunk starts at a user message."""
+    if turns and turns[0].get("from") == "gpt":
+        turns = turns[1:]
+    if turns and turns[-1].get("from") == "human":
+        turns = turns[:-1]
+    return turns
+
+
 class ShareGPTDataset(Dataset):
     def __init__(self, path: str, tokenizer, max_length: int):
         with open(path) as f:
             data = json.load(f)
-        convs = [d["conversations"] for d in data]
+        convs = [trim_conversation(d["conversations"]) for d in data]
         self.convs = [c for c in convs if valid_conversation(c)]
         self.skipped = len(convs) - len(self.convs)
         self.tokenizer, self.max_length = tokenizer, max_length

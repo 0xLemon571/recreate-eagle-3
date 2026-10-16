@@ -5,7 +5,7 @@ from typing import NamedTuple, Optional
 
 import torch
 import torch.nn as nn
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
 
 class TargetOutput(NamedTuple):
@@ -35,9 +35,25 @@ class TargetLLM(nn.Module):
         super().__init__()
         cache_dir = os.path.expanduser(cfg["cache_dir"]) if cfg.get("cache_dir") else None
         self.tokenizer = AutoTokenizer.from_pretrained(cfg["name"], cache_dir=cache_dir)
+        quant = cfg.get("quantization") or {}
+        kwargs = {}
+        if quant.get("enabled"):
+            # QLoRA-style 4-bit loading of the frozen target (quantization only, no LoRA adapters);
+            # needs bitsandbytes and a CUDA GPU, and fails loudly otherwise
+            kwargs = dict(
+                quantization_config=BitsAndBytesConfig(
+                    load_in_4bit=True,
+                    bnb_4bit_quant_type=quant["quant_type"],
+                    bnb_4bit_use_double_quant=quant["double_quant"],
+                    bnb_4bit_compute_dtype=getattr(torch, quant["compute_dtype"]),
+                ),
+                device_map={"": cfg["device"]},  # a 4-bit model cannot be moved with .to()
+            )
         self.model = AutoModelForCausalLM.from_pretrained(
-            cfg["name"], dtype=getattr(torch, cfg["dtype"]), cache_dir=cache_dir
-        ).to(cfg["device"])
+            cfg["name"], dtype=getattr(torch, cfg["dtype"]), cache_dir=cache_dir, **kwargs
+        )
+        if not kwargs:
+            self.model.to(cfg["device"])
         self.model.requires_grad_(False) # freeze param
         self.model.eval() # put model into evaluation mode
 
