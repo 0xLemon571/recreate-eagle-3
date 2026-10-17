@@ -1,27 +1,9 @@
-# ShareGPT JSON -> Vicuna v1.1 prompt -> token ids, attention mask and assistant-token mask
+# ShareGPT conversations -> target chat template -> token ids, attention mask and assistant-token mask
 
 import json
 
 import torch
 from torch.utils.data import Dataset
-
-# Vicuna v1.1 template (FastChat): "<system> USER: <q> ASSISTANT: <a></s>USER: <q> ..."
-SYSTEM = (
-    "A chat between a curious user and an artificial intelligence assistant. "
-    "The assistant gives helpful, detailed, and polite answers to the user's questions."
-)
-
-
-def build_text(turns: list[dict]) -> tuple[str, list[tuple[int, int]]]:
-    """Return the full conversation text and the character spans of the assistant replies
-    (reply text and its closing </s>; the "ASSISTANT:" tag itself is excluded)."""
-    text, spans = SYSTEM + " ", []
-    for human, gpt in zip(turns[0::2], turns[1::2]):
-        text += f"USER: {human['value']} ASSISTANT:"
-        start = len(text)
-        text += f" {gpt['value']}</s>"
-        spans.append((start, len(text)))
-    return text, spans
 
 
 def valid_conversation(turns: list[dict]) -> bool:
@@ -40,28 +22,78 @@ def trim_conversation(turns: list[dict]) -> list[dict]:
     return turns
 
 
+def to_messages(turns: list[dict], system: str) -> list[dict]:
+    """ShareGPT turns (from human / gpt) -> chat messages with the system prompt first. Contents are
+    stripped because the Qwen3 template strips assistant replies when it renders them."""
+    roles = {"human": "user", "gpt": "assistant"}
+    return [{"role": "system", "content": system}] + [{"role": roles[t["from"]], "content": t["value"].strip()}
+                                                      for t in turns]
+
+
+def chat_prompt(tokenizer, messages: list[dict], enable_thinking: bool) -> str:
+    """Text the target continues to write the next assistant reply (messages end with a user turn)."""
+    return tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True,
+                                         enable_thinking=enable_thinking)
+
+
+def build_text(tokenizer, messages: list[dict], enable_thinking: bool) -> tuple[str, list[tuple[int, int]]]:
+    """Full conversation text in the target's chat template and the character spans of the assistant
+    replies (reply text and its closing end-of-turn token; the role header is excluded)."""
+    text = tokenizer.apply_chat_template(messages, tokenize=False, enable_thinking=enable_thinking)
+    # The template may rewrite a reply (e.g. it drops anything before "</think>"), so the k-th reply is located
+    # by the k-th assistant header rather than by its text. Raises ValueError if the structure does not match.
+    header, think, end = "<|im_start|>assistant\n", "<think>\n\n</think>\n\n", "<|im_end|>"
+    spans, cursor = [], 0
+    for _ in range(sum(m["role"] == "assistant" for m in messages)):
+        start = text.index(header, cursor) + len(header)
+        if text.startswith(think, start):
+            start += len(think)
+        stop = text.index(end, start) + len(end)
+        spans.append((start, stop))
+        cursor = stop
+    if text.find(header, cursor) != -1:
+        raise ValueError("more assistant headers than assistant messages")
+    return text, spans
+
+
+def encode(tokenizer, messages: list[dict], enable_thinking: bool) -> dict[str, torch.Tensor]:
+    """Token ids and the assistant-token mask (True for reply tokens and their end-of-turn token)."""
+    text, spans = build_text(tokenizer, messages, enable_thinking)
+    enc = tokenizer(text, return_offsets_mapping=True, add_special_tokens=False)
+    starts = torch.tensor([s for s, _ in enc["offset_mapping"]])
+    assistant = torch.zeros(len(starts), dtype=torch.bool)
+    for a, b in spans:
+        assistant |= (starts >= a) & (starts < b)
+    return {"input_ids": torch.tensor(enc["input_ids"]), "assistant_mask": assistant}
+
+
 class ShareGPTDataset(Dataset):
-    def __init__(self, path: str, tokenizer, max_length: int):
+    """Target-regenerated conversations (JSONL of {"id", "conversations"}), encoded in the target chat
+    template. As in the EAGLE-3 reference, samples longer than max_length are dropped, not truncated."""
+
+    def __init__(self, path: str, tokenizer, max_length: int, system: str, enable_thinking: bool,
+                 ids: set[str] | None = None):
         with open(path) as f:
-            data = json.load(f)
-        convs = [trim_conversation(d["conversations"]) for d in data]
-        self.convs = [c for c in convs if valid_conversation(c)]
-        self.skipped = len(convs) - len(self.convs)
-        self.tokenizer, self.max_length = tokenizer, max_length
+            rows = [json.loads(line) for line in f if line.strip()]
+        if ids is not None:
+            rows = [r for r in rows if r["id"] in ids]
+        self.items, self.skipped = [], 0
+        for r in rows:
+            try:
+                item = encode(tokenizer, to_messages(r["conversations"], system), enable_thinking)
+            except ValueError:
+                self.skipped += 1
+                continue
+            if len(item["input_ids"]) > max_length:
+                self.skipped += 1
+                continue
+            self.items.append(item)
 
     def __len__(self) -> int:
-        return len(self.convs)
+        return len(self.items)
 
     def __getitem__(self, i: int) -> dict[str, torch.Tensor]:
-        text, spans = build_text(self.convs[i])
-        enc = self.tokenizer(
-            text, return_offsets_mapping=True, truncation=True, max_length=self.max_length
-        )
-        starts = torch.tensor([s for s, _ in enc["offset_mapping"]])
-        assistant = torch.zeros(len(starts), dtype=torch.bool)
-        for a, b in spans:
-            assistant |= (starts >= a) & (starts < b)
-        return {"input_ids": torch.tensor(enc["input_ids"]), "assistant_mask": assistant}
+        return self.items[i]
 
 
 def make_collate(pad_id: int):

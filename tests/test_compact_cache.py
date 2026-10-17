@@ -8,8 +8,25 @@ import torch
 from transformers import AutoTokenizer, DynamicCache, LlamaConfig, LlamaForCausalLM
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.run_generation import StaticTree  # noqa: E402
 from src.models.target_model import TargetLLM, compact_cache  # noqa: E402
+
+
+class SmallTree:
+    """Root + two levels of a binary tree: nodes 0,1 | 2,3 (kids of 0) | 4,5 (kids of 1)."""
+    n = 6
+    parent = [-1, -1, 0, 0, 1, 1]
+    depths = torch.tensor([1, 1, 2, 2, 2, 2])
+
+    def verify_mask(self, past: int, device) -> torch.Tensor:
+        """Target mask over [root, nodes] with `past` cached tokens: (1, 1, n+1, past+n+1)."""
+        m = torch.eye(self.n + 1, dtype=torch.bool)
+        m[:, 0] = True
+        for i in range(self.n):
+            j = self.parent[i]
+            while j >= 0:
+                m[i + 1, j + 1] = True
+                j = self.parent[j]
+        return torch.cat([torch.ones(self.n + 1, past, dtype=torch.bool), m], 1)[None, None].to(device)
 
 LAYERS, B, HEADS, D = 3, 2, 4, 8
 PREFIX, BLOCK = 5, 7
@@ -101,7 +118,7 @@ class TestCompactCacheWithTargetModel(unittest.TestCase):
         cfg = dict(name=path, dtype="float32", device="cpu", cache_dir=None, feature_layer_ids=[0, 2, 5])
         with mock.patch.object(AutoTokenizer, "from_pretrained", return_value=None):
             cls.target = TargetLLM(cfg)
-        cls.tree = StaticTree(k=2, depth=2)             # nodes 0,1 | 2,3 (kids of 0) | 4,5 (kids of 1)
+        cls.tree = SmallTree()
 
     def run_path(self, accepted_nodes):
         """Verify prefix + tree, compact to root + accepted nodes, then decode one more token."""

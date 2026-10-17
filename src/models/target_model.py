@@ -29,7 +29,7 @@ def compact_cache(cache, prefix_len: int, accepted: torch.Tensor) -> None:
 
 
 class TargetLLM(nn.Module):
-    """Frozen target LLM (Vicuna-13B). Exposes multi-layer features and its LM head."""
+    """Frozen target LLM (Qwen3-1.7B, bf16). Exposes multi-layer features and its LM head."""
 
     def __init__(self, cfg: dict):
         super().__init__()

@@ -161,17 +161,17 @@ class TestRealFourBitTarget(unittest.TestCase):
         self.assertTrue(all(h.dtype == torch.bfloat16 for h in out.hidden_states))
 
     def test_draft_training_step_works_and_only_draft_side_receives_gradients(self):
-        fusion, draft = FeatureFusion(H), DraftModel(self.target)
+        fusion, draft = FeatureFusion(H), DraftModel(self.target, draft_vocab_size=V // 2)
+        draft.set_vocab(torch.arange(V // 2))
         ids = torch.randint(0, V, (2, 9))
         batch = dict(input_ids=ids, attention_mask=torch.ones(2, 9, dtype=torch.long),
                      assistant_mask=torch.ones(2, 9, dtype=torch.bool))
-        loss = tr.ttt_loss(self.target, fusion, draft, batch, 3)
+        loss, _, _ = tr.ttt_loss(self.target, fusion, draft, batch, 3, 0.8)
         loss.backward()
         self.assertTrue(torch.isfinite(loss))
         self.assertGreater(fusion.fc.weight.grad.abs().sum().item(), 0)
-        self.assertGreater(draft.fc.weight.grad.abs().sum().item(), 0)
+        self.assertGreater(draft.midlayer.self_attn.q_proj.weight.grad.abs().sum().item(), 0)
         self.assertTrue(all(p.grad is None for p in self.target.parameters()))
-
 
 if __name__ == "__main__":
     unittest.main()

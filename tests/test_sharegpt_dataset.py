@@ -5,107 +5,52 @@ import unittest
 from pathlib import Path
 
 import torch
+from transformers import AutoTokenizer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from src.data.sharegpt import (  # noqa: E402
-    SYSTEM, ShareGPTDataset, build_text, make_collate, trim_conversation, valid_conversation)
+from src.data.sharegpt import ShareGPTDataset, chat_prompt, encode, make_collate, to_messages  # noqa: E402
+
+CONV = [{"from": "human", "value": "What is 2+2?"}, {"from": "gpt", "value": " It is 4. "},
+        {"from": "human", "value": "And 3+3?"}, {"from": "gpt", "value": "It is 6."}]
 
 
-def turn(role, text):
-    return {"from": role, "value": text}
+class TestQwenChatEncoding(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tok = AutoTokenizer.from_pretrained("Qwen/Qwen3-1.7B")     # local HF cache
 
+    def test_mask_covers_exactly_the_replies_and_their_end_tokens(self):
+        e = encode(self.tok, to_messages(CONV, "SYS"), False)
+        self.assertEqual(self.tok.decode(e["input_ids"][e["assistant_mask"]]), "It is 4.<|im_end|>It is 6.<|im_end|>")
 
-class CharTokenizer:
-    """One token per character with exact offsets, so the assistant mask can be checked as text."""
+    def test_training_text_continues_the_inference_prompt(self):
+        """The last reply is rendered after the same non-thinking generation prompt that inference uses."""
+        msgs = to_messages(CONV, "SYS")
+        prompt = chat_prompt(self.tok, msgs[:-1], False)
+        e = encode(self.tok, msgs, False)
+        self.assertTrue(self.tok.decode(e["input_ids"]).startswith(prompt))
 
-    def __call__(self, text, return_offsets_mapping=True, truncation=True, max_length=None):
-        n = len(text) if max_length is None else min(len(text), max_length)
-        return {"input_ids": [ord(c) for c in text[:n]], "offset_mapping": [(i, i + 1) for i in range(n)]}
+    def test_reply_rewritten_by_the_template_is_still_masked_by_position(self):
+        conv = [{"from": "human", "value": "Q"}, {"from": "gpt", "value": "draft </think> final"},
+                {"from": "human", "value": "Q2"}, {"from": "gpt", "value": "A2"}]
+        e = encode(self.tok, to_messages(conv, "SYS"), False)
+        # the template keeps what follows "</think>", including its leading space
+        self.assertEqual(self.tok.decode(e["input_ids"][e["assistant_mask"]]), " final<|im_end|>A2<|im_end|>")
 
+    def test_dataset_drops_samples_over_max_length_and_filters_ids(self):
+        path = tempfile.mktemp(suffix=".jsonl")
+        with open(path, "w") as f:
+            f.write(json.dumps({"id": "a", "conversations": CONV}) + "\n")
+            f.write(json.dumps({"id": "b", "conversations": [CONV[0], {"from": "gpt", "value": "x " * 400}]}) + "\n")
+        ds = ShareGPTDataset(path, self.tok, 100, "SYS", False)
+        self.assertEqual((len(ds), ds.skipped), (1, 1))
+        self.assertEqual(len(ShareGPTDataset(path, self.tok, 100, "SYS", False, ids={"b"})), 0)
 
-def dataset_from(convs, max_length=10_000):
-    path = Path(tempfile.mkdtemp()) / "d.json"
-    path.write_text(json.dumps([{"id": str(i), "conversations": c} for i, c in enumerate(convs)]))
-    return ShareGPTDataset(str(path), CharTokenizer(), max_length)
-
-
-H1, G1, H2, G2 = turn("human", "q1"), turn("gpt", "a1"), turn("human", "q2"), turn("gpt", "a2")
-
-
-class TestTrimAndValid(unittest.TestCase):
-    def test_leading_gpt_turn_is_dropped(self):
-        self.assertEqual(trim_conversation([G1, H2, G2]), [H2, G2])
-
-    def test_trailing_human_turn_is_dropped(self):
-        self.assertEqual(trim_conversation([H1, G1, H2]), [H1, G1])
-
-    def test_both_ends_are_trimmed(self):
-        self.assertEqual(trim_conversation([G1, H2, G2, H1]), [H2, G2])
-
-    def test_clean_conversation_is_unchanged_and_input_is_not_mutated(self):
-        conv = [H1, G1, H2, G2]
-        self.assertEqual(trim_conversation(conv), conv)
-        conv2 = [G1, H2, G2]
-        trim_conversation(conv2)
-        self.assertEqual(conv2, [G1, H2, G2])
-
-    def test_empty_conversation(self):
-        self.assertEqual(trim_conversation([]), [])
-
-    def test_only_one_leading_gpt_turn_is_dropped(self):
-        self.assertFalse(valid_conversation(trim_conversation([G1, G2, H2, G1])))
-
-    def test_validity_rules(self):
-        self.assertTrue(valid_conversation([H1, G1]))
-        self.assertTrue(valid_conversation([H1, G1, H2, G2]))
-        for bad in ([], [H1], [G1], [G1, H1], [H1, H2], [H1, G1, H2], [H1, G1, G2, H2], [turn("system", "s"), G1]):
-            self.assertFalse(valid_conversation(bad), bad)
-
-
-class TestBuildText(unittest.TestCase):
-    def test_vicuna_v1_1_template(self):
-        text, _ = build_text([H1, G1, H2, G2])
-        self.assertEqual(text, f"{SYSTEM} USER: q1 ASSISTANT: a1</s>USER: q2 ASSISTANT: a2</s>")
-
-    def test_spans_cover_each_reply_and_its_end_token_but_not_the_assistant_tag(self):
-        text, spans = build_text([H1, G1, H2, G2])
-        self.assertEqual([text[a:b] for a, b in spans], [" a1</s>", " a2</s>"])
-
-
-class TestDataset(unittest.TestCase):
-    def test_chunk_starting_with_a_gpt_reply_is_kept_after_trimming(self):
-        ds = dataset_from([[G1, H2, G2], [H1, G1]])
-        self.assertEqual((len(ds), ds.skipped), (2, 0))
-        ids = ds[0]["input_ids"]
-        self.assertEqual("".join(chr(i) for i in ids), f"{SYSTEM} USER: q2 ASSISTANT: a2</s>")   # the dropped reply is gone
-
-    def test_unusable_conversations_are_skipped_and_counted(self):
-        ds = dataset_from([[H1, G1], [G1], [H1, G1, G2, H2], [turn("system", "s"), G1]])
-        self.assertEqual((len(ds), ds.skipped), (1, 3))
-
-    def test_assistant_mask_marks_exactly_the_reply_text_and_end_token(self):
-        ds = dataset_from([[H1, G1, H2, G2]])
-        item = ds[0]
-        text = "".join(chr(i) for i in item["input_ids"])
-        masked = "".join(c for c, m in zip(text, item["assistant_mask"].tolist()) if m)
-        self.assertEqual(masked, " a1</s> a2</s>")                # no system prompt, no USER/ASSISTANT tags, no user text
-
-    def test_truncation_limits_length_and_mask_follows(self):
-        ds = dataset_from([[H1, G1, H2, G2]], max_length=len(SYSTEM) + 25)
-        item = ds[0]
-        self.assertEqual(len(item["input_ids"]), len(SYSTEM) + 25)
-        self.assertEqual(len(item["assistant_mask"]), len(item["input_ids"]))
-
-    def test_collate_right_pads_with_masks_false(self):
-        ds = dataset_from([[H1, G1], [H1, G1, H2, G2]])
-        batch = make_collate(pad_id=7)([ds[0], ds[1]])
-        n0, n1 = len(ds[0]["input_ids"]), len(ds[1]["input_ids"])
-        self.assertEqual(batch["input_ids"].shape, (2, n1))
-        self.assertTrue((batch["input_ids"][0, n0:] == 7).all())
-        self.assertEqual(batch["attention_mask"][0].tolist(), [1] * n0 + [0] * (n1 - n0))
-        self.assertFalse(batch["assistant_mask"][0, n0:].any())
-        self.assertEqual(batch["assistant_mask"].dtype, torch.bool)
-        self.assertTrue(torch.equal(batch["input_ids"][1], ds[1]["input_ids"]))
+    def test_collate_right_pads(self):
+        b = make_collate(0)([{"input_ids": torch.tensor([5, 6, 7]), "assistant_mask": torch.tensor([0, 1, 1]).bool()},
+                             {"input_ids": torch.tensor([8]), "assistant_mask": torch.tensor([1]).bool()}])
+        self.assertTrue(torch.equal(b["attention_mask"], torch.tensor([[1, 1, 1], [1, 0, 0]])))
+        self.assertTrue(torch.equal(b["assistant_mask"][1], torch.tensor([True, False, False])))
 
 
 if __name__ == "__main__":
