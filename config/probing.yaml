@@ -1,0 +1,35 @@
+# Layer-wise linear next-token probes on the frozen target (src/probing). Target model, chat format and dataset
+# come from the main config (config/config.yaml); only probe settings live here.
+
+# Probe keys: "0" = embedding output, "l" (1..28) = raw residual output of decoder layer l (hidden_states[l] for
+# l <= 27; for l = 28 a read-only forward hook, because hidden_states[28] is after the final RMSNorm), and
+# "28n" = hidden_states[28], the post-final-norm state the LM head reads.
+keys: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 28n]
+
+split:
+  seed: 0
+  # The test set is the draft-training test set (split_ids(data.path, data.test_fraction, train.seed)). Probe-train
+  # and validation exclude every conversation whose ShareGPT root id (id without its "_<chunk>" suffix) is in test.
+  val_fraction: 0.02            # of the remaining root ids; val and probe-train are split by root id
+
+train:
+  group_size: 2                 # probes trained together on one target forward (~5 GB each with fp32 AdamW)
+  batch_conversations: 8        # conversations per target forward / optimizer step
+  length_group: 64              # batches per length-sorted group (padding 1.82x -> 1.02x of real tokens); null = random batches (lr pilot)
+  logit_chunk: 1024             # target positions per probe forward/backward chunk (bounds the V-wide logits)
+  epochs: 1
+  lr: 1.0e-3                    # lr pilot 2026-10-23 (layers 6, 22; 400 steps): mean val CE 3e-4 4.343, 1e-3 3.522, 3e-3 3.550
+  betas: [0.9, 0.999]
+  weight_decay: 0.0
+  warmup_fraction: 0.02         # log warmup + linear decay to 0 (src.training.train.lr_at)
+  eval_every: 500               # optimizer steps between validation passes; the best-val-loss probe is kept
+  stats_conversations: 256      # probe-train conversations used for the per-dimension mean / std
+  unigram_alpha: 1.0            # add-alpha smoothing of the probe-train target frequencies (bias init, baseline)
+  seed: 0
+  checkpoint_dir: checkpoints/probing
+  results_dir: results/probing
+
+eval:
+  batch_conversations: 8
+  bootstrap: 1000               # resamples of test conversations for 95% confidence intervals
+  cache_dir: checkpoints/probing/test_cache   # test-position hidden states, one file per key

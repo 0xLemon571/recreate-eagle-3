@@ -131,6 +131,10 @@ def train(cfg: dict) -> None:
     draft = DraftModel(target, cfg["draft"]["draft_vocab_size"])
 
     train_ids, test_ids = split_ids(d["path"], d["test_fraction"], t["seed"])
+    if d.get("train_fraction", 1.0) < 1.0:                      # data-scaling ablation: nested subsets, same test set
+        order = sorted(train_ids)
+        random.Random(t["seed"]).shuffle(order)
+        train_ids = set(order[: int(d["train_fraction"] * len(order))])
     tok = target.tokenizer
     train_data = ShareGPTDataset(d["path"], tok, d["max_length"], chat["system"], chat["enable_thinking"], train_ids)
     test_data = ShareGPTDataset(d["path"], tok, d["max_length"], chat["system"], chat["enable_thinking"], test_ids)

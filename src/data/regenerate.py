@@ -19,15 +19,15 @@ from src.data.sharegpt import chat_prompt, encode, to_messages, trim_conversatio
 from src.models.target_model import TargetLLM
 
 
-def load_user_turns(path: str, seed: int) -> list[tuple[str, list[str]]]:
-    """(id, user messages) of every valid ShareGPT conversation, in a seeded random order."""
+def load_user_turns(path: str, seed: int, max_turns: int) -> list[tuple[str, list[str]]]:
+    """(id, first `max_turns` user messages) of every valid ShareGPT conversation, in a seeded random order."""
     with open(path) as f:
         data = json.load(f)
     convs = []
     for d in data:
         turns = trim_conversation(d["conversations"])
         if valid_conversation(turns):
-            convs.append((d["id"], [t["value"] for t in turns[0::2]]))
+            convs.append((d["id"], [t["value"] for t in turns[0::2]][:max_turns]))
     random.Random(seed).shuffle(convs)
     return convs
 
@@ -53,7 +53,8 @@ def generate_batch(target, prompts: list[str], r: dict) -> list[tuple[str, bool]
     return replies
 
 
-def regenerate(cfg: dict, shard: int, num_shards: int, kv_tokens: int) -> None:
+def regenerate(cfg: dict, shard: int, num_shards: int, kv_tokens: int, target_new: int | None) -> None:
+    """Stops starting new chunks after `regenerate.time_budget_min` or once `target_new` new conversations are written."""
     r, d, chat = cfg["regenerate"], cfg["data"], cfg["chat"]
     torch.manual_seed(r["seed"] + shard)
     target = TargetLLM(cfg["target_model"])
@@ -65,12 +66,12 @@ def regenerate(cfg: dict, shard: int, num_shards: int, kv_tokens: int) -> None:
     if os.path.exists(out_path):
         with open(out_path) as f:
             done = {json.loads(line)["id"] for line in f if line.strip()}
-    convs = [c for c in load_user_turns(d["sharegpt_path"], r["seed"])[shard::num_shards] if c[0] not in done]
-    print(f"shard {shard}: {len(done)} done, {len(convs)} to go", flush=True)
+    convs = [c for c in load_user_turns(d["sharegpt_path"], r["seed"], r["max_turns"])[shard::num_shards] if c[0] not in done]
+    print(f"shard {shard}: {len(done)} done, {len(convs)} to go, target {target_new} new", flush=True)
 
     t0, n_tok, n_conv = time.time(), 0, 0
     for c0 in range(0, len(convs), r["chunk_size"]):
-        if time.time() - t0 > 60 * r["time_budget_min"]:
+        if time.time() - t0 > 60 * r["time_budget_min"] or (target_new is not None and n_conv >= target_new):
             break
         chunk = convs[c0: c0 + r["chunk_size"]]
         msgs = [to_messages([], chat["system"]) for _ in chunk]
@@ -129,6 +130,7 @@ if __name__ == "__main__":
     ap.add_argument("--shard", type=int, default=0)
     ap.add_argument("--num-shards", type=int, default=1)
     ap.add_argument("--kv-tokens", type=int, default=32000, help="prompt + max_new_tokens summed over a batch")
+    ap.add_argument("--target-new", type=int, default=None, help="stop starting new chunks after this many new conversations")
     ap.add_argument("--merge", action="store_true")
     args = ap.parse_args()
     with open(args.config) as f:
@@ -136,4 +138,4 @@ if __name__ == "__main__":
     if args.merge:
         merge(cfg["data"]["path"], args.num_shards)
     else:
-        regenerate(cfg, args.shard, args.num_shards, args.kv_tokens)
+        regenerate(cfg, args.shard, args.num_shards, args.kv_tokens, args.target_new)

@@ -58,8 +58,14 @@ class TestTargetModel(unittest.TestCase):
         out = self.target(self.ids)
         ref = self.target.model(self.ids, output_hidden_states=True).hidden_states   # [embeddings, layer 0, layer 1, ...]
         self.assertEqual(len(out.hidden_states), 3)
+        last = len(ref) - 2
         for feat, layer in zip(out.hidden_states, LAYER_IDS):
-            self.assertTrue(torch.equal(feat, ref[layer + 1]))
+            if layer == last:                                   # ref[last + 1] is after the final norm; feat is raw
+                self.assertTrue(torch.equal(self.target.model.model.norm(feat), ref[last + 1]))
+                self.assertFalse(torch.equal(feat, ref[last + 1]))
+            else:
+                self.assertTrue(torch.equal(feat, ref[layer + 1]))
+        self.assertIn(last, LAYER_IDS)
 
     def test_logits_shape_and_no_cache_by_default(self):
         out = self.target(self.ids)

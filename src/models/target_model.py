@@ -61,6 +61,14 @@ class TargetLLM(nn.Module):
         n_layers = self.model.config.num_hidden_layers # no of layers in model
         if not all(0 <= i < n_layers for i in self.layer_ids):
             raise ValueError(f"feature_layer_ids must lie in [0, {n_layers}), got {self.layer_ids}")
+        # hidden_states[n_layers] is taken after the final norm, so the raw output of the last decoder layer is kept
+        # by a read-only forward hook when that layer is a feature layer
+        self._last_raw = None
+        if n_layers - 1 in self.layer_ids:
+            self.model.model.layers[n_layers - 1].register_forward_hook(self._keep_last_raw)
+
+    def _keep_last_raw(self, module, args, output) -> None:
+        self._last_raw = output[0] if isinstance(output, tuple) else output
 
     def train(self, mode: bool = True):
         return super().train(False)  # target stays in eval mode
@@ -98,6 +106,8 @@ class TargetLLM(nn.Module):
             use_cache=use_cache,
             output_hidden_states=True,
         )
-        # hidden_states[0] is the embedding output, so layer i's output is at i + 1
-        feats = [out.hidden_states[i + 1] for i in self.layer_ids]
+        # hidden_states[0] is the embedding output, so layer i's output is at i + 1 (the last layer: raw, from the hook)
+        last = self.model.config.num_hidden_layers - 1
+        feats = [self._last_raw if i == last else out.hidden_states[i + 1] for i in self.layer_ids]
+        self._last_raw = None
         return TargetOutput(out.logits, feats, out.past_key_values if use_cache else None)

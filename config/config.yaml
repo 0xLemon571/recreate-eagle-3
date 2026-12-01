@@ -3,7 +3,7 @@ target_model:
   dtype: bfloat16
   device: cuda
   cache_dir: null
-  # 0-based decoder-layer indices whose OUTPUTS are the (low, middle, high) features. The EAGLE-3 reference
+  # 0-based decoder-layer indices whose (raw, pre-final-norm) OUTPUTS are the (low, middle, high) features. The EAGLE-3 reference
   # (eagle/model/modeling_qwen3_kv.py) takes the INPUTS of layers 2, L//2, L-3, i.e. the outputs of 1, L//2-1, L-4.
   feature_layer_ids: [1, 13, 24]
   quantization:                 # QLoRA-style 4-bit loading of the frozen target; off: EAGLE-3 uses an unquantized target
@@ -27,7 +27,7 @@ data:
 
 regenerate:                     # EAGLE-3: "We call the target model to generate responses rather than using a fixed dataset."
   seed: 0
-  time_budget_min: 40           # wall-clock budget per shard; the run stops starting new chunks after this
+  time_budget_min: 420          # wall-clock budget per shard; the run stops starting new chunks after this
   max_turns: 2                  # user turns per conversation (MT-bench has 2); keeps prompts short
   chunk_size: 256               # conversations generated together, turn by turn
   max_new_tokens: 512           # a reply cut off here is kept as the last turn of its conversation
